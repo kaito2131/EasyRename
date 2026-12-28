@@ -1,0 +1,27 @@
+[
+  {
+    "file": "Python-third-party.txt",
+    "url": "https://docs.python.org/3.13/license.html",
+    "sha256": "cc5707a917568811c5a1143aa7f06b2e0b5dc6c6cd7d57c99f5593ae633fe963"
+  },
+  {
+    "file": "OpenSSL.txt",
+    "url": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.9/LICENSE.txt",
+    "sha256": "ed72ce2b51ee58f117e5a021e2e04af158857f40269fbc03491f0b2a99dbcc96"
+  },
+  {
+    "file": "Tcl.txt",
+    "url": "https://raw.githubusercontent.com/tcltk/tcl/core-8-6-15/license.terms",
+    "sha256": "41613eabfc08921a7da9c4bfd7f3ce5d5406f55214b253d89f392ed86eebeb8f"
+  },
+  {
+    "file": "Tk.txt",
+    "url": "https://raw.githubusercontent.com/tcltk/tk/core-8-6-15/license.terms",
+    "sha256": "0d1e4405f6273f091732764ed89b57066be63ce64869be6c71ea337dc4f2f9b5"
+  },
+  {
+    "file": "tkdnd.txt",
+    "url": "https://raw.githubusercontent.com/Squiblydoo/tkdnd/f2b256ecf374595fa20005c479655e9fd72889f8/license.terms",
+    "sha256": "6e280abbe9620d91ef718c36a0e28d879979ae54525c7d0dbcecec5287e36428"
+  }
+]
