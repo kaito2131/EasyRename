@@ -1,0 +1,23 @@
+{
+  "python": "3.13.16 (main, Oct 14 2026, 01:05:56) [MSC v.1944 64 bit (AMD64)]",
+  "openssl": "OpenSSL 3.5.9 29 Sep 2026",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "packages": {
+    "altgraph": "0.17.5",
+    "beautifulsoup4": "4.14.3",
+    "certifi": "2026.7.22",
+    "charset-normalizer": "3.5.2",
+    "idna": "3.20",
+    "packaging": "26.3",
+    "pefile": "2024.8.26",
+    "pyinstaller": "6.22.3",
+    "pyinstaller-hooks-contrib": "2026.8",
+    "pywin32-ctypes": "0.2.3",
+    "requests": "2.34.2",
+    "setuptools": "84.0.0",
+    "soupsieve": "3.0.3",
+    "tkinterdnd2": "0.6.4",
+    "typing_extensions": "4.16.0",
+    "urllib3": "2.8.0"
+  }
+}
