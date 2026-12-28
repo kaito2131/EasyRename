@@ -1,0 +1,2 @@
+# Preserve the exact bytes verified against SOURCES.json by release_tools.py.
+*.txt -text
