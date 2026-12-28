@@ -23,10 +23,13 @@ except ImportError:
     DND_FILES = None
     TkinterDnD = None
 
+from chrome_translate import TranslationError, translate_in_chrome, chrome_path
+
 try:
-    from network import GoogleTranslator, ServiceSession, wikipedia_pages
+    from network import ServiceSession, wikipedia_pages
 except ImportError:
-    GoogleTranslator = None
+    ServiceSession = None
+
 
 def resource_path(relative_path):
     if hasattr(sys, "_MEIPASS"):
@@ -140,7 +143,7 @@ class EasyRenameApp:
         self.active_row: str | None = None
         self.dragdrop_enabled = False
         self.translation_in_progress = False
-        self.translation_consent = False
+        self.lookup_games = tk.BooleanVar(master=root, value=False)
         self.translation_cancel = threading.Event()
         self.translation_snapshot: dict[str, tuple[Path, str]] = {}
         self.search_tools_window: SearchToolsWindow | None = None
@@ -160,6 +163,10 @@ class EasyRenameApp:
         menubar = tk.Menu(self.root)
         help_menu = tk.Menu(menubar, tearoff=False)
         help_menu.add_command(label="バージョン・外部通信について", command=self.show_about)
+        help_menu.add_command(label="動作確認", command=self.check_installation)
+        translation_menu = tk.Menu(menubar, tearoff=False)
+        translation_menu.add_checkbutton(label="Wikipediaでゲーム名を照合", variable=self.lookup_games)
+        menubar.add_cascade(label="翻訳設定", menu=translation_menu)
         menubar.add_cascade(label="ヘルプ", menu=help_menu)
         self.root.configure(menu=menubar)
         toolbar = ttk.Frame(self.root, padding=(12, 12, 12, 8))
@@ -217,12 +224,20 @@ class EasyRenameApp:
         self.name_entry.bind("<Return>", lambda _event: self.apply_current_and_move_next())
         self.name_entry.bind("<KP_Enter>", lambda _event: self.apply_current_and_move_next())
 
+    def check_installation(self):
+        from verification import run_checks
+        if self.translation_in_progress:
+            self.status_var.set("翻訳の完了後に動作確認を実行してください。")
+            return
+        result = run_checks(self)
+        messagebox.showinfo("EasyRename 動作確認", result, parent=self.root)
+
     def show_about(self) -> None:
         contact = CONTACT_URL or "未定（一般公開前に設定）"
         messagebox.showinfo("EasyRename", f"EasyRename {VERSION}\nMIT License\n問い合わせ先: {contact}\n\n"
-                            "翻訳時だけ、拡張子を除いた名前の文字列をWikipediaとGoogle翻訳へ送信します。\n"
-                            "ファイル本体・フォルダパスは送信しません。通常のファイル操作では外部通信しません。\n"
-                            "翻訳の初回に確認を表示します。許可はアプリを閉じるまで有効です。\n"
+                            "英日翻訳はGoogle Chromeで端末内処理します。初回は言語パックの取得が必要です。\n"
+                            "ゲーム名照合をオンにして許可した場合のみ、拡張子を除いた名前をWikipediaへ送信します。\n"
+                            "ファイル本体・フォルダパスは送りません。通常のローカル操作では外部通信しません。\n"
                             "ログ: %LOCALAPPDATA%\\EasyRename\\logs\\EasyRename.log\n"
                             "署名: なし", parent=self.root)
 
@@ -381,14 +396,6 @@ class EasyRenameApp:
             self.status_var.set("最後のファイルまで入力しました。`リネーム変更` で一括実行できます。")
 
     def translate_titles_to_japanese(self) -> None:
-        if GoogleTranslator is None:
-            messagebox.showerror(
-                "翻訳機能エラー",
-                "翻訳機能を利用できませんでした。最新版を再ダウンロードしてください。\n通常のファイル操作は引き続き利用できます。",
-            )
-            self.status_var.set("翻訳機能を初期化できませんでした。")
-            return
-
         if self.translation_in_progress:
             self.status_var.set("翻訳を実行中です。完了まで待ってください。")
             return
@@ -408,77 +415,68 @@ class EasyRenameApp:
             self.status_var.set("英語タイトルらしい名前が見つかりませんでした。")
             return
 
-        if not self.translation_consent:
-            self.translation_consent = messagebox.askyesno(
-                "外部サービスへの送信確認",
-                "翻訳機能を使用すると、翻訳対象の名前（拡張子を除く）の文字列が\n"
-                "WikipediaとGoogle翻訳へ送信されます。\nファイル本体やフォルダパスは送信しません。\n"
-                "通信先にはIPアドレス等の接続情報も伝わります。\n\n"
-                "機密情報や個人情報を含む名前は送信しないでください。\n"
-                "この起動中、翻訳のための送信を許可しますか？", parent=self.root)
-            if not self.translation_consent:
-                self.status_var.set("送信を許可しなかったため、翻訳を中止しました。")
-                return
+        if any(invalid_windows_name(text) for _, text in targets):
+            messagebox.showwarning("入力を確認してください", "名前に使えない文字や長さなどを修正してから翻訳してください。", parent=self.root)
+            return
+        use_wikipedia = self.lookup_games.get()
+        policy = ("英字を含む入力名（拡張子を除く）を整形して英語版Wikipediaへ送信し、ゲーム名を照合します。\n"
+                  "接続元のIPアドレス等も伝わります。個人情報や機密を含む場合は中止してください。\n"
+                  "照合を省くには「翻訳設定」の「Wikipediaでゲーム名を照合」をオフにしてください。\n\n"
+                  if use_wikipedia else "名前を外部サービスへ送信せず、このPCで翻訳します。\n\n")
+        if not messagebox.askokcancel(
+                f"英語から日本語へ翻訳（{len(targets)}件）",
+                policy + "ファイル本体やフォルダパスは送信しません。\n"
+                "Google Chromeが開いたら「翻訳を開始」を押してください。\n"
+                "初回は言語パックをダウンロードします。\n\n"
+                "翻訳は候補の作成までです。続けますか？",
+                parent=self.root, default="cancel" if use_wikipedia else "ok"):
+            self.status_var.set("翻訳を中止しました。")
+            return
         self.translation_cancel.clear()
         self._set_translation_busy(True)
         self.translation_snapshot = {
             row: (self.items[row].source_path, text) for row, text in targets
         }
-        self.status_var.set(f"{len(targets)}件のタイトルを日本語に翻訳しています...")
-        thread = threading.Thread(target=self._translate_worker, args=(targets,), daemon=True)
-        thread.start()
+        self.status_var.set("Wikipediaでゲーム名を照合しています…" if use_wikipedia
+                            else "Chromeで「翻訳を開始」を押してください。")
+        threading.Thread(target=self._translate_worker, args=(targets, use_wikipedia), daemon=True).start()
 
-    def _translate_worker(self, targets: list[tuple[str, str]]) -> None:
-        translated: dict[str, str] = {}
-        failed_count = 0
-        session = None
+    def _translate_worker(self, targets: list[tuple[str, str]], use_wikipedia: bool = False) -> None:
+        translated = {}
+        message = None
+        groups = {}
+        for row_id, text in targets:
+            groups.setdefault(self._prepare_text_for_translation(text), []).append((row_id, text))
 
         try:
-            translator = None
-            session = ServiceSession(self.translation_cancel)
-            cache = {}
-            consecutive_errors = 0
-            for row_id, original_text in targets:
-                if self.translation_cancel.is_set():
-                    break
+            if use_wikipedia and not self.translation_cancel.is_set():
                 try:
-                    prepared = self._prepare_text_for_translation(original_text)
-                    match = cache.get(("wiki", prepared))
-                    if match is None:
-                        match = self._resolve_game_title_match(prepared, session)
-                        cache[("wiki", prepared)] = match
-                    if match.is_game:
-                        result = match.japanese_title or original_text
-                    else:
-                        if translator is None:
-                            translator = GoogleTranslator(source="en", target="ja", session=session)
-                        result = cache.get(("google", prepared))
-                        if result is None:
-                            result = translator.translate(prepared)
-                            cache[("google", prepared)] = result
-
-                    sanitized = self._sanitize_translated_stem(result)
-                    if sanitized:
-                        translated[row_id] = sanitized
-                    else:
-                        failed_count += 1
-                    consecutive_errors = 0
+                    with ServiceSession(self.translation_cancel) as session:
+                        for name in list(groups):
+                            if self.translation_cancel.is_set():
+                                break
+                            match = self._resolve_game_title_match(name, session)
+                            if match.is_game:
+                                for row, original in groups.pop(name):
+                                    translated[row] = (self._sanitize_translated_stem(match.japanese_title)
+                                                       if match.japanese_title else original)
                 except Exception as exc:
-                    record_failure("translation", exc)
-                    failed_count += 1
-                    consecutive_errors += 1
-                    if consecutive_errors >= 3:
-                        failed_count = len(targets) - len(translated)
-                        break
+                    record_failure("wikipedia", exc)
+                    message = "Wikipediaへの照合を中断し、残りは端末内翻訳に切り替えました。"
+            if groups and not self.translation_cancel.is_set():
+                if use_wikipedia:
+                    self.result_queue.put(("progress", {}, 0, "Chromeで「翻訳を開始」を押してください。"))
+                results = translate_in_chrome(list(groups), self.translation_cancel)
+                for name, rows in groups.items():
+                    result = self._sanitize_translated_stem(results.get(name, ""))
+                    if not invalid_windows_name(result):
+                        translated.update((row, result) for row, _ in rows)
+        except TranslationError as exc:
+            message = str(exc)
         except Exception as exc:
-            record_failure("translation initialization", exc)
-            self.result_queue.put(("translation", {}, len(targets), "通信または翻訳サービスを利用できませんでした。"))
-            return
-        finally:
-            if session is not None:
-                session.close()
-
-        self.result_queue.put(("translation", translated, failed_count, None))
+            record_failure("translation", exc)
+            message = "端末内翻訳を開始できません。Chromeとアプリの起動状態を確認してください。"
+        self.result_queue.put(("translation", translated, len(targets) - len(translated), message))
 
     def _finish_translation(
         self,
@@ -489,13 +487,14 @@ class EasyRenameApp:
         self._commit_active_name()
         self._set_translation_busy(False)
 
-        if error_message is not None and not translated:
+        if self.translation_cancel.is_set():
             self.translation_snapshot.clear()
-            messagebox.showerror(
-                "翻訳失敗",
-                "翻訳サービスに接続できませんでした。\nネット接続を確認し、時間をおいて再試行してください。\n通常のファイル操作は引き続き利用できます。",
-            )
-            self.status_var.set("翻訳に失敗しました。")
+            self.status_var.set("翻訳を中止しました。入力はそのままです。")
+            return
+        if error_message and not translated:
+            self.translation_snapshot.clear()
+            messagebox.showerror("翻訳失敗", error_message, parent=self.root)
+            self.status_var.set("翻訳できませんでした。入力はそのままです。")
             return
 
         applied_count = 0
@@ -514,21 +513,12 @@ class EasyRenameApp:
         if selected_row is not None and selected_row in self.items:
             self.name_var.set(self.items[selected_row].new_stem)
 
-        translated_count = applied_count
-        if self.translation_cancel.is_set():
-            self.status_var.set(f"翻訳を中止しました。完了した{translated_count}件を反映しました。")
-            return
+        summary = f"翻訳処理完了　反映 {applied_count}件"
+        if failed_count:
+            summary += f"　失敗 {failed_count}件（入力を保持）"
         if skipped_count:
-            self.status_var.set(f"{translated_count}件を反映しました。編集中・削除済みの{skipped_count}件は保護しました。")
-            return
-        if translated_count == 0:
-            self.status_var.set("翻訳できませんでした。ネット接続を確認し、時間をおいて再試行してください。名前は変更していません。")
-            return
-
-        if failed_count > 0:
-            self.status_var.set(f"{translated_count}件を翻訳しました。{failed_count}件は失敗しました。")
-        else:
-            self.status_var.set(f"{translated_count}件を日本語に翻訳しました。")
+            summary += f"　編集中・削除済み {skipped_count}件を保護"
+        self.status_var.set(summary + ("　" + error_message if error_message else ""))
 
     def _set_translation_busy(self, is_busy: bool) -> None:
         self.translation_in_progress = is_busy
@@ -541,7 +531,9 @@ class EasyRenameApp:
         try:
             while True:
                 job_type, translated, failed_count, error_message = self.result_queue.get_nowait()
-                if job_type == "translation":
+                if job_type == "progress":
+                    self.status_var.set(error_message)
+                elif job_type == "translation":
                     self._finish_translation(translated, failed_count, error_message)
         except queue.Empty:
             pass
@@ -886,7 +878,8 @@ def main() -> None:
         root.withdraw()
         report = {"version": VERSION, "python": sys.version, "openssl": ssl.OPENSSL_VERSION,
                   "tcl": root.tk.call("info", "patchlevel"), "dragdrop": app.dragdrop_enabled,
-                  "translation_client": GoogleTranslator is not None,
+                  "translation_client": Path(resource_path("translate.html")).is_file(),
+                  "chrome_detected": chrome_path() is not None, "wikipedia_client": ServiceSession is not None,
                   "icon_loaded": app.app_icon is not None,
                   "frozen": bool(getattr(sys, "frozen", False)), "contact_configured": bool(CONTACT_URL)}
         Path(sys.argv[2]).write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")

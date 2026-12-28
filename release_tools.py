@@ -75,6 +75,8 @@ def inspect_archive(exe):
     from PyInstaller.archive.readers import CArchiveReader
     archive = CArchiveReader(str(exe))
     entries = sorted(archive.toc)
+    if "translate.html" not in entries:
+        raise RuntimeError("Translation page missing")
     tkdnd = [name for name in entries if "tkinterdnd2/tkdnd/" in name.replace("\\", "/")]
     if not tkdnd or any("/win-x64/" not in name.replace("\\", "/") for name in tkdnd):
         raise RuntimeError("Incorrect tkdnd platform data")
@@ -103,6 +105,11 @@ def package(stage):
     for source, target in documents.items():
         shutil.copy2(ROOT / source, stage / target)
     files = ["EasyRename.exe", *documents.values(), "ARCHIVE_CHECK.json"]
+    (stage / "samples").mkdir(exist_ok=True)
+    for sample in ("Summer vacation.txt", "Family photo.txt"):
+        name = "samples/" + sample
+        (stage / name).write_text("EasyRename sample. Safe to rename.\n", encoding="utf-8")
+        files.append(name)
     (stage / "SHA256SUMS.txt").write_text("".join(f"{sha256(stage / name)}  {name}\n" for name in files), encoding="utf-8")
     label = "" if INFO["author"] and INFO["contact_url"] else "-review"
     zipname = f"EasyRename-v{INFO['version']}{label}.zip"
@@ -117,6 +124,7 @@ def package(stage):
                 raise RuntimeError(f"ZIP content hash mismatch: {name}")
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
+    (dist / "samples").mkdir(exist_ok=True)
     for name in [*files, "SHA256SUMS.txt", zipname]:
         shutil.copy2(stage / name, dist / name)
     (dist / f"{zipname}.sha256").write_text(f"{sha256(dist / zipname)}  {zipname}\n", encoding="utf-8")

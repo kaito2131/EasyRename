@@ -10,6 +10,7 @@ a = Analysis(
         ('EasyRename.ico', '.'),
         ('EasyRename.png', '.'),
         ('release.json', '.'),
+        ('translate.html', '.'),
     ] ,
     hiddenimports=[],
     hookspath=[],

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EasyRename | 端末内翻訳</title>
+<style>
+body{margin:0;background:#f2f5fa;color:#172942;font:16px/1.8 "Yu Gothic UI",sans-serif}
+main{max-width:520px;margin:10vh auto;padding:36px;background:white;border:1px solid #d8e0eb;border-radius:16px}
+strong{color:#10605c}h1{margin:10px 0;font-size:26px}
+progress{width:100%;accent-color:#087975}
+button{color:white;font:inherit;font-weight:bold;border-radius:8px;border:none;background:#096d68;padding:9px 20px;cursor:pointer}
+#cancel{color:#163950;background:#edf1f5;margin-left:12px}button:disabled{opacity:.55}
+#state{font-weight:bold}small{display:block;color:#465971;margin-top:14px}
+</style>
+<main>
+<strong>EasyRename　/　英語 → 日本語</strong>
+<h1>Chrome で端末内翻訳</h1>
+<p>初回は英日翻訳の言語パックをダウンロードします。翻訳処理はこのパソコンで行います。完了するまでこのタブを開いておいてください。</p>
+<progress id="meter" value="0" max="1"></progress>
+<p id="state" role="status" aria-live="polite">準備ができました。</p>
+<button id="start">翻訳を開始</button><button id="cancel">中止</button>
+<small>翻訳候補は EasyRename の一覧に戻ります。実際のファイル名は「リネーム変更」を押して確認するまで変わりません。</small>
+</main>
+<script>
+const token = location.hash.slice(1);
+history.replaceState(null, "", "/");
+const start = document.getElementById("start"), cancel = document.getElementById("cancel");
+const state = document.getElementById("state"), meter = document.getElementById("meter");
+let finished = false, translator, timer;
+const abort = new AbortController();
+const send = async (path, data={}) => {
+    const res = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json",
+        "X-EasyRename":token}, body:JSON.stringify(data), credentials:"omit", keepalive:true});
+    if (!res.ok) throw Error("Request failed");
+    return res.json();
+};
+function done(message) {
+    finished = true;
+    clearTimeout(timer);
+    abort.abort();
+    start.disabled = cancel.disabled = true;
+    state.textContent = message;
+    translator?.destroy();
+}
+function stop() {
+    if (finished) return;
+    done("翻訳を中止しました。このタブは閉じられます。");
+    send("/stop").catch(()=>{});
+}
+cancel.onclick = stop;
+window.addEventListener("pagehide",stop);
+if (!token) done("EasyRename からもう一度翻訳を開始してください。");
+else if (!("Translator" in window)) {
+    done("端末内翻訳に対応した Google Chrome 138 以降をご利用ください。");
+    send("/error").catch(()=>{});
+} else {
+    Translator.availability({sourceLanguage:"en",targetLanguage:"ja"}).then(status=>{
+        if (finished || start.disabled) return;
+        const messages={available:"言語パックは取得済みです。",downloadable:"初回の言語パックを取得できます。",
+            downloading:"言語パックの取得が進行中です。",unavailable:"この環境では英日翻訳が利用できません。"};
+        state.textContent=messages[status]||"準備ができました。";
+        if (status==="unavailable") {done(state.textContent); send("/error").catch(()=>{});}
+    }).catch(()=>{});
+}
+start.onclick = async () => {
+    start.disabled = true;
+    state.textContent = "言語パックを準備しています…";
+    try {
+        timer=setTimeout(()=>{
+            if (finished || translator) return;
+            done("言語パックの準備に時間がかかっています。ネット接続とChromeの更新を確認し、EasyRenameからもう一度お試しください。");
+            send("/error").catch(()=>{});
+        },180000);
+        translator = await Translator.create({sourceLanguage:"en",targetLanguage:"ja",signal:abort.signal,
+            monitor(m) { m.addEventListener("downloadprogress",e=>{
+                if (!finished) {
+                    meter.value=e.loaded;
+                    state.textContent="言語パックを準備中　"+Math.floor(e.loaded*100)+"%";
+                }
+            }); }
+        });
+        if (finished) {translator.destroy();return;}
+        let item=await send("/next");
+        let failed=0;
+        while (item.text!==null && !finished) {
+            meter.value=item.index/item.count;
+            state.textContent="翻訳中　"+(item.index+1)+" / "+item.count+" 件";
+            let value="";
+            try { value=await translator.translate(item.text); } catch {}
+            if (!value.trim()) failed++;
+            if (finished) return;
+            item=await send("/next",{index:item.index,value});
+        }
+        if (!finished) {
+            meter.value=1;
+            done((item.count-failed)+" 件を翻訳しました。"+(failed?failed+" 件は未翻訳です。":"")+"このタブを閉じて EasyRename で候補を確認してください。");
+        }
+    } catch {
+        if (!finished) {
+            done("翻訳できませんでした。起動中の EasyRename と言語パックの取得状況を確認してください。");
+            send("/error").catch(()=>{});
+        }
+    }
+};
+</script>
+</html>

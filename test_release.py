@@ -9,6 +9,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import app
+import chrome_translate as chrome
+from verification import run_checks
 import network
 import rename_ops
 import test_review
@@ -95,7 +97,7 @@ class NameAndTransactionTests(unittest.TestCase):
 
 
 class NetworkTests(unittest.TestCase):
-    def response(self, body='<div class="result-container">翻訳</div>'.encode('utf-8'), status=200):
+    def response(self, body=b'{"query":{"pages":[]}}', status=200):
         response = network.requests.Response()
         response.status_code = status
         response._content = body
@@ -103,11 +105,10 @@ class NetworkTests(unittest.TestCase):
         response.encoding = 'utf-8'
         return response
 
-    def test_timeout_redirect_policy_and_translation_parser(self):
+    def test_timeout_redirect_policy_and_wikipedia_parser(self):
         with network.ServiceSession() as session:
             with patch.object(network.requests.Session, 'get', return_value=self.response()) as get:
-                translator = network.GoogleTranslator(session=session)
-                self.assertEqual(translator.translate('Title'), '翻訳')
+                self.assertEqual(network.wikipedia_pages(session, {}), [])
                 self.assertEqual(get.call_args.kwargs['timeout'], (5, 15))
                 self.assertFalse(get.call_args.kwargs['allow_redirects'])
 
@@ -162,11 +163,40 @@ class NetworkTests(unittest.TestCase):
                 with self.assertRaises(network.ServiceError):
                     session.get(network.WIKIPEDIA_API_URL)
 
-    def test_google_unrecognized_response_is_safe_failure(self):
-        session = MagicMock()
-        session.get.return_value = self.response(b'<html>Unavailable</html>')
-        with self.assertRaises(network.ServiceError):
-            network.GoogleTranslator(session=session).translate('Title')
+    def test_loopback_bridge(self):
+        with chrome.Job(["private name"]) as job, network.requests.Session() as session:
+            job.timeout = 3
+            session.trust_env = False
+            headers = {"Origin": job.origin, "X-EasyRename": job.token}
+            def request(path="/next", data=None, **changes):
+                thread = threading.Thread(target=job.handle_request)
+                thread.start()
+                try:
+                    if path == "/":
+                        return session.get(job.origin, timeout=3)
+                    return session.post(job.origin + path, json=data or {}, headers=headers | changes, timeout=3)
+                finally:
+                    thread.join(3)
+            html = request("/").text
+            self.assertNotIn("private name", html)
+            self.assertNotIn(job.token, html)
+            for change in [{"Host": "bad.invalid"}, {"Origin": "https://bad.invalid"}, {"X-EasyRename": ""}]:
+                self.assertEqual(request(**change).status_code, 403)
+            self.assertEqual(request().json()["text"], "private name")
+            for index, value in [(1, "bad"), (False, "bad"), (0, None), (0, "a"*2049)]:
+                self.assertEqual(request(data={"index": index, "value": value}).status_code, 400)
+            self.assertFalse(job.results)
+            self.assertIsNone(request(data={"index": 0, "value": "日本語"}).json()["text"])
+            self.assertEqual(job.run(threading.Event()), {"private name": "日本語"})
+
+    def test_chrome_unavailable_and_timeout(self):
+        with patch.object(chrome, "chrome_path", return_value=None):
+            with self.assertRaises(chrome.TranslationError):
+                chrome.translate_in_chrome(["Title"], threading.Event())
+        with chrome.Job(["Title"]) as job:
+            job.deadline = 0
+            with self.assertRaises(chrome.TranslationError):
+                job.run(threading.Event())
 
 
 class TranslationAndSearchTests(unittest.TestCase):
@@ -174,14 +204,15 @@ class TranslationAndSearchTests(unittest.TestCase):
         test_review.AppTests.setUp(self)
 
     def test_denied_consent_sends_nothing(self):
-        with patch.object(app.messagebox, 'askyesno', return_value=False), patch.object(app, 'ServiceSession') as session:
+        self.ui.lookup_games.set(True)
+        with patch.object(app.messagebox, 'askokcancel', return_value=False), patch.object(app, 'ServiceSession') as session:
             self.ui.translate_titles_to_japanese()
             self.assertFalse(self.ui.translation_in_progress)
             session.assert_not_called()
 
     def test_network_failure_keeps_names_and_allows_rename(self):
         targets = [(row, item.new_stem) for row, item in self.ui.items.items()]
-        with patch.object(self.ui, '_resolve_game_title_match', side_effect=network.requests.Timeout()):
+        with patch.object(app, 'translate_in_chrome', return_value={}):
             self.ui._translate_worker(targets)
         _, translated, failures, error = self.ui.result_queue.get_nowait()
         self.ui._finish_translation(translated, failures, error)
@@ -195,15 +226,51 @@ class TranslationAndSearchTests(unittest.TestCase):
 
     def test_repeated_titles_use_cache(self):
         with patch.object(self.ui, '_resolve_game_title_match', return_value=app.GameTitleMatch(True, 'ゲーム')) as lookup:
-            self.ui._translate_worker([('a', 'Same'), ('b', 'Same')])
+            self.ui._translate_worker([('a', 'Same'), ('b', 'Same')], True)
         self.assertEqual(lookup.call_count, 1)
         self.assertEqual(self.ui.result_queue.get_nowait()[1], {'a': 'ゲーム', 'b': 'ゲーム'})
 
-    def test_translation_stops_after_three_consecutive_failures(self):
-        with patch.object(self.ui, '_resolve_game_title_match', side_effect=network.requests.Timeout()) as lookup:
-            self.ui._translate_worker([(str(n), f'Title {n}') for n in range(20)])
-        self.assertEqual(lookup.call_count, 3)
-        self.assertEqual(self.ui.result_queue.get_nowait()[2], 20)
+    def test_wiki_failure_switches_to_local(self):
+        with patch.object(self.ui, '_resolve_game_title_match', side_effect=network.requests.Timeout()) as lookup, \
+             patch.object(app, 'translate_in_chrome', return_value={"Title 1": "題名１"}):
+            self.ui._translate_worker([(str(n), f'Title {n}') for n in range(20)], True)
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(self.ui.result_queue.get_nowait()[0], "progress")
+        _, translated, failures, warning = self.ui.result_queue.get_nowait()
+        self.assertEqual((translated, failures), ({"1": "題名１"}, 19))
+        self.assertIn("Wikipedia", warning)
+
+    def test_local_only_deduplication(self):
+        self.assertFalse(self.ui.lookup_games.get())
+        with patch.object(app, 'ServiceSession') as session, \
+             patch.object(app, 'translate_in_chrome', return_value={"Family photo": "家族写真"}) as translate:
+            self.ui._translate_worker([("a", "Family_photo"), ("b", "Family.photo")])
+            session.assert_not_called()
+            translate.assert_called_once_with(["Family photo"], self.ui.translation_cancel)
+        self.assertEqual(self.ui.result_queue.get_nowait()[1], {"a": "家族写真", "b": "家族写真"})
+
+    def test_no_path_in_translation(self):
+        self.ui.name_var.set("C:/private/file")
+        with patch.object(app.messagebox, "showwarning") as warning, patch.object(app.threading, "Thread") as worker:
+            self.ui.translate_titles_to_japanese()
+            warning.assert_called_once()
+            worker.assert_not_called()
+
+    def test_self_check_is_isolated(self):
+        with patch.object(network.requests.Session, "request") as request:
+            report = run_checks(self.ui)
+            request.assert_not_called()
+        self.assertIn("全項目OK", report, report)
+        self.assertNotIn(str(self.base), report)
+        self.assertEqual([p.read_text() for p in self.paths], ["First", "Second"])
+
+    def test_cancel_protects_partial_results(self):
+        self.ui.translation_snapshot = {
+            row: (item.source_path, item.new_stem) for row, item in self.ui.items.items()
+        }
+        self.ui.translation_cancel.set()
+        self.ui._finish_translation({self.rows[0]: "変更後"}, 1, None)
+        self.assertEqual(self.ui.items[self.rows[0]].new_stem, "First")
 
     def test_cancel_before_translation_sends_nothing(self):
         self.ui.translation_cancel.set()

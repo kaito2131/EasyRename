@@ -2,9 +2,9 @@
   "name": "EasyRename",
   "version": "1.0.0",
   "file_version": "1.0.0.0",
-  "author": "",
-  "contact_url": "",
-  "copyright": "Copyright (c) 2026 EasyRename contributors",
+  "author": "kaito2131",
+  "contact_url": "https://github.com/kaito2131/EasyRename/issues",
+  "copyright": "Copyright (c) 2026 kaito2131",
   "license": "MIT",
   "signed": false
 }

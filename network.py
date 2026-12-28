@@ -1,15 +1,13 @@
-"""Explicit, bounded requests for the two user-invoked external services."""
+"""Explicit, bounded requests for optional Wikipedia title lookup."""
 import threading
 import time
 
 import requests
-from bs4 import BeautifulSoup
 
 from app_info import USER_AGENT
 
 TIMEOUT = (5, 15)
 WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
-GOOGLE_TRANSLATE_URL = "https://translate.google.com/m"
 
 
 class ServiceError(Exception):
@@ -24,7 +22,7 @@ class ServiceSession(requests.Session):
         self._last_request = 0.0
 
     def get(self, url, **kwargs):
-        if url not in (WIKIPEDIA_API_URL, GOOGLE_TRANSLATE_URL):
+        if url != WIKIPEDIA_API_URL:
             raise ServiceError("Unexpected service URL")
         delay = max(0.0, 1.0 - (time.monotonic() - self._last_request))
         if self.cancel_event.wait(delay):
@@ -73,27 +71,3 @@ def wikipedia_pages(session, params):
         if not isinstance(links, list) or any(not isinstance(link, dict) for link in links):
             raise ServiceError("Invalid Wikipedia language links")
     return pages
-
-
-class GoogleTranslator:
-    """Same public translation endpoint as the previous deep-translator provider.
-
-    Own implementation permits finite timeouts and cancellation without changing
-    requests globally or inheriting provider retries without a time limit.
-    """
-    def __init__(self, source="en", target="ja", *, session):
-        self.source, self.target, self.session = source, target, session
-
-    def translate(self, text):
-        if not text or len(text) >= 5000:
-            raise ServiceError("Invalid translation length")
-        with self.session.get(GOOGLE_TRANSLATE_URL,
-                              params={"sl": self.source, "tl": self.target, "q": text}) as response:
-            soup = BeautifulSoup(response.text, "html.parser")
-        element = soup.select_one("div.result-container, div.t0")
-        if element is None:
-            raise ServiceError("Translation response unavailable")
-        result = element.get_text(strip=True)
-        if not result:
-            raise ServiceError("Empty translation")
-        return result
